@@ -39,6 +39,6 @@ deep_filter = { path = "../libDF/", default-features = false, features = [
 ] }
 ndarray = "^0.17"
 rubato = "5.1"
-ringbuf = "0.3"
+ringbuf = "0.6"
 env_logger = "0.10"
 log = { version = "0.4", features = ["std"] }

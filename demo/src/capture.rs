@@ -1,7 +1,6 @@
 use std::env;
 use std::fmt::Display;
 use std::io::{self, stdout, Write};
-use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -16,12 +15,13 @@ use cpal::{BufferSize, Device, Stream, StreamConfig, SupportedStreamConfigRange}
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use df::{tract::*, Complex32};
 use ndarray::prelude::*;
-use ringbuf::{producer::PostponedProducer, Consumer, HeapRb, SharedRb};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 
-pub type RbProd = PostponedProducer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
-pub type RbCons = Consumer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
+pub type RbProd = HeapProd<f32>;
+pub type RbCons = HeapCons<f32>;
 pub type SendLsnr = Sender<f32>;
 pub type RecvLsnr = Receiver<f32>;
 pub type SendSpec = Sender<Box<[f32]>>;
@@ -277,7 +277,6 @@ impl AudioSource {
                         n += rb.push_slice(&data[n..]);
                     }
                 }
-                rb.sync();
                 debug_assert_eq!(n, len);
             },
             move |err| log::error!("Error during audio output {:?}", err),
@@ -370,7 +369,7 @@ fn get_worker_fn(
             (None, df.hop_size)
         };
         while !should_stop.load(Ordering::Relaxed) {
-            if rb_in.len() < n_in {
+            if rb_in.occupied_len() < n_in {
                 // Sleep for half a hop size
                 sleep(Duration::from_secs_f32(
                     df.hop_size as f32 / df.sr as f32 / 2.,
@@ -409,7 +408,6 @@ fn get_worker_fn(
                 }
             }
             debug_assert_eq!(n, n_out);
-            rb_out.sync();
             if let Some(ref mut s_lsnr) = s_lsnr.as_mut() {
                 s_lsnr.send(lsnr).expect("Failed to send to LSNR rb");
             }
@@ -483,8 +481,6 @@ impl DeepFilterCapture {
         let out_rb = HeapRb::<f32>::new(frame_size * 100);
         let (in_prod, in_cons) = in_rb.split();
         let (out_prod, out_cons) = out_rb.split();
-        let in_prod = in_prod.into_postponed();
-        let out_prod = out_prod.into_postponed();
 
         let mut source = AudioSource::new(sr as u32, None)?;
         let mut sink = AudioSink::new(sr as u32, None)?;
