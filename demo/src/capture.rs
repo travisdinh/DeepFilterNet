@@ -17,7 +17,8 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use df::{tract::*, Complex32};
 use ndarray::prelude::*;
 use ringbuf::{producer::PostponedProducer, Consumer, HeapRb, SharedRb};
-use rubato::{FftFixedIn, FftFixedOut, Resampler};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
 
 pub type RbProd = PostponedProducer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
 pub type RbCons = Consumer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
@@ -338,20 +339,19 @@ fn get_worker_fn(
         has_init.store(true, Ordering::Relaxed);
         log::info!("Worker init");
         let (mut input_resampler, n_in) = if input_sr != df.sr {
-            let r = FftFixedOut::<f32>::new(input_sr, df.sr, df.hop_size, 1, 1)
+            let r = Fft::<f32>::new(input_sr, df.sr, df.hop_size, 1, FixedSync::Output)
                 .expect("Failed to init input resampler");
             let n_in = r.input_frames_max();
-            let buf = r.input_buffer_allocate(true);
+            let buf = vec![0.; n_in];
             (Some((r, buf)), n_in)
         } else {
             (None, df.hop_size)
         };
         let (mut output_resampler, n_out) = if output_sr != df.sr {
-            let r = FftFixedIn::<f32>::new(df.sr, output_sr, df.hop_size, 1, 1)
+            let r = Fft::<f32>::new(df.sr, output_sr, df.hop_size, 1, FixedSync::Input)
                 .expect("Failed to init output resampler");
             let n_out = r.output_frames_max();
-            let buf = r.output_buffer_allocate(true);
-            // let buf = vec![0.; n_out];
+            let buf = vec![0.; n_out];
             (Some((r, buf)), n_out)
         } else {
             (None, df.hop_size)
@@ -365,11 +365,14 @@ fn get_worker_fn(
                 continue;
             }
             if let Some((ref mut r, ref mut buf)) = input_resampler.as_mut() {
-                let n = rb_in.pop_slice(&mut buf[0]);
+                let n = rb_in.pop_slice(buf);
                 debug_assert_eq!(n, n_in);
                 debug_assert_eq!(n, r.input_frames_next());
-                r.process_into_buffer(buf, &mut [inframe.as_slice_mut().unwrap()], None)
-                    .unwrap();
+                let buf_in = InterleavedSlice::new(&buf[..], 1, n).unwrap();
+                let mut buf_out =
+                    InterleavedSlice::new_mut(inframe.as_slice_mut().unwrap(), 1, df.hop_size)
+                        .unwrap();
+                r.process_into_buffer(&buf_in, &mut buf_out, None).unwrap();
             } else {
                 let n = rb_in.pop_slice(inframe.as_slice_mut().unwrap());
                 debug_assert_eq!(n, n_in);
@@ -379,9 +382,12 @@ fn get_worker_fn(
                 .expect("Failed to run DeepFilterNet");
             let mut n = 0;
             if let Some((ref mut r, ref mut buf)) = output_resampler.as_mut() {
-                r.process_into_buffer(&[outframe.as_slice().unwrap()], buf, None).unwrap();
+                let buf_in =
+                    InterleavedSlice::new(outframe.as_slice().unwrap(), 1, df.hop_size).unwrap();
+                let mut buf_out = InterleavedSlice::new_mut(&mut buf[..], 1, n_out).unwrap();
+                r.process_into_buffer(&buf_in, &mut buf_out, None).unwrap();
                 while n < n_out {
-                    n += rb_out.push_slice(&buf[0][n..]);
+                    n += rb_out.push_slice(&buf[n..]);
                 }
             } else {
                 let buf = outframe.as_slice().unwrap();
