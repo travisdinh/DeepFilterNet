@@ -66,7 +66,7 @@ impl DF {
             })?;
             let in_chunks = in_slice.chunks_exact(frame_size);
             let out_chunks = out_slice.chunks_exact_mut(freq_size);
-            for (ichunk, ochunk) in in_chunks.into_iter().zip(out_chunks.into_iter()) {
+            for (ichunk, ochunk) in in_chunks.zip(out_chunks) {
                 self.state.analysis(ichunk, ochunk)
             }
         }
@@ -102,7 +102,7 @@ impl DF {
             })?;
             let in_chunks = in_slice.chunks_exact_mut(freq_size);
             let out_chunks = out_slice.chunks_exact_mut(frame_size);
-            for (ichunk, ochunk) in in_chunks.into_iter().zip(out_chunks.into_iter()) {
+            for (ichunk, ochunk) in in_chunks.zip(out_chunks) {
                 self.state.synthesis(ichunk, ochunk);
             }
         }
@@ -175,7 +175,7 @@ fn libdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
             }
         };
         let input: ArrayView4<Complex32> = input
-            .into_shape((bs, ch, t, f))
+            .into_shape_with_order((bs, ch, t, f))
             .to_py_err()?
             .into_dimensionality()
             .to_py_err()?;
@@ -186,12 +186,12 @@ fn libdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
         let output: ArrayD<f32> = match indim {
             2 => output
-                .into_shape((t, erb_fb.len()))
+                .into_shape_with_order((t, erb_fb.len()))
                 .to_py_err()?
                 .into_dimensionality()
                 .to_py_err()?,
             3 => output
-                .into_shape((ch, t, erb_fb.len()))
+                .into_shape_with_order((ch, t, erb_fb.len()))
                 .to_py_err()?
                 .into_dimensionality()
                 .to_py_err()?,
@@ -233,7 +233,7 @@ fn libdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
             }
         };
         let input: ArrayView4<f32> = input
-            .into_shape((bs, ch, t, e))
+            .into_shape_with_order((bs, ch, t, e))
             .to_py_err()?
             .into_dimensionality()
             .to_py_err()?;
@@ -244,12 +244,12 @@ fn libdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
         let output: ArrayD<f32> = match indim {
             2 => output
-                .into_shape((t, freq_size))
+                .into_shape_with_order((t, freq_size))
                 .to_py_err()?
                 .into_dimensionality()
                 .to_py_err()?,
             3 => output
-                .into_shape((ch, t, freq_size))
+                .into_shape_with_order((ch, t, freq_size))
                 .to_py_err()?
                 .into_dimensionality()
                 .to_py_err()?,
@@ -312,7 +312,7 @@ fn libdf(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[pyo3(name = "unit_norm_init")]
     fn unit_norm_init(py: Python<'_>, num_freq_bins: usize) -> PyResult<Bound<'_, PyArray2<f32>>> {
         let arr = Array1::<f32>::linspace(UNIT_NORM_INIT[0], UNIT_NORM_INIT[1], num_freq_bins)
-            .into_shape([1, num_freq_bins])
+            .into_shape_with_order([1, num_freq_bins])
             .to_py_err()?;
         Ok(arr.into_pyarray(py))
     }

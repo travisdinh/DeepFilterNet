@@ -5,7 +5,7 @@ use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Once,
+    Arc, Mutex, Once,
 };
 use std::thread::{self, sleep, JoinHandle};
 use std::time::Duration;
@@ -30,8 +30,8 @@ pub type SendControl = Sender<(DfControl, f32)>;
 pub type RecvControl = Receiver<(DfControl, f32)>;
 
 pub(crate) static INIT_LOGGER: Once = Once::new();
-pub(crate) static mut MODEL_PATH: Option<PathBuf> = None;
-static mut MODEL: Option<DfTract> = None;
+pub(crate) static MODEL_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static MODEL: Mutex<Option<DfTract>> = Mutex::new(None);
 
 const SAMPLE_FORMAT: cpal::SampleFormat = cpal::SampleFormat::F32;
 
@@ -57,11 +57,9 @@ pub enum DfControl {
 
 /// Initialize DF model and returns sample rate, frame size, and number of frequency bins
 fn init_df(model_path: Option<PathBuf>, channels: usize) -> (usize, usize, usize) {
-    unsafe {
-        if let Some(m) = MODEL.as_ref() {
-            if m.ch == channels {
-                return (m.sr, m.hop_size, m.n_freqs);
-            }
+    if let Some(m) = MODEL.lock().unwrap().as_ref() {
+        if m.ch == channels {
+            return (m.sr, m.hop_size, m.n_freqs);
         }
     }
     // let df_params = DfParams::default();
@@ -73,12 +71,12 @@ fn init_df(model_path: Option<PathBuf>, channels: usize) -> (usize, usize, usize
     let r_params = RuntimeParams::default_with_ch(channels);
     let df = DfTract::new(df_params, &r_params).expect("Could not initialize DeepFilter runtime");
     let (sr, frame_size, freq_size) = (df.sr, df.hop_size, df.n_freqs);
-    unsafe { MODEL = Some(df) };
+    *MODEL.lock().unwrap() = Some(df);
     (sr, frame_size, freq_size)
 }
 
-unsafe fn get_frame_size() -> usize {
-    let df = MODEL.clone().unwrap();
+fn get_frame_size() -> usize {
+    let df = MODEL.lock().unwrap().clone().unwrap();
     df.hop_size
 }
 
@@ -118,14 +116,14 @@ fn get_stream_config(
     let all_configs = get_all_configs(device, direction);
     for c in all_configs.iter() {
         if c.channels() == 1 && c.sample_format() == SAMPLE_FORMAT {
-            log::debug!("Found audio {} config: {:?}", direction, &c);
+            log::debug!("Found audio {} config: {:?}", direction, c);
             configs.push(*c);
         }
     }
     // Further add multi-channel configs if no mono was found. The signal will be downmixed later.
     for c in all_configs.iter() {
         if c.channels() >= 2 && c.sample_format() == SAMPLE_FORMAT {
-            log::debug!("Found audio source config: {:?}", &c);
+            log::debug!("Found audio source config: {:?}", c);
             configs.push(*c);
         }
     }
@@ -138,15 +136,14 @@ fn get_stream_config(
     for c in configs.iter() {
         if sr >= c.min_sample_rate() && sr <= c.max_sample_rate() {
             let mut c: StreamConfig = (*c).with_sample_rate(sr).into();
-            c.buffer_size = BufferSize::Fixed(unsafe { get_frame_size() } as u32);
+            c.buffer_size = BufferSize::Fixed(get_frame_size() as u32);
             return Some(c);
         }
     }
 
     if let Some(c) = configs.first() {
         let mut c: StreamConfig = (*c).with_max_sample_rate().into();
-        c.buffer_size =
-            BufferSize::Fixed(unsafe { get_frame_size() } as u32 * c.sample_rate.0 / sample_rate);
+        c.buffer_size = BufferSize::Fixed(get_frame_size() as u32 * c.sample_rate.0 / sample_rate);
         log::warn!("Using best matching config {:?}", c);
         return Some(c);
     }
@@ -330,7 +327,7 @@ fn get_worker_fn(
         (None, None, None)
     };
     move || {
-        let mut df = unsafe { MODEL.clone().unwrap() };
+        let mut df = MODEL.lock().unwrap().clone().unwrap();
         debug_assert_eq!(df.ch, 1); // Processing for more channels are not implemented yet
         let mut inframe = Array2::zeros((df.ch, df.hop_size));
         let mut outframe = inframe.clone();
@@ -544,10 +541,8 @@ pub fn main() -> Result<()> {
 
     let (lsnr_prod, mut lsnr_cons) = unbounded();
     let mut model_path = env::var("DF_MODEL").ok().map(PathBuf::from);
-    unsafe {
-        if model_path.is_none() && MODEL_PATH.is_some() {
-            model_path = MODEL_PATH.clone()
-        }
+    if model_path.is_none() {
+        model_path = MODEL_PATH.lock().unwrap().clone();
     }
     if let Some(p) = model_path.as_ref() {
         log::info!("Running with model '{:?}'", p);

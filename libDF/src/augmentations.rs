@@ -865,7 +865,7 @@ impl RandReverbSim {
         let primes = [2, 3, 5, 7, 11];
         let mut factors = [0u32; 5];
         for (p, f) in primes.iter().zip(factors.iter_mut()) {
-            while missing % p == 0 {
+            while missing.is_multiple_of(*p) {
                 missing /= p;
                 *f += 1;
             }
@@ -921,7 +921,7 @@ impl RandReverbSim {
     /// # Returns
     ///
     /// * `speech_rev` - An optional reverberant speech sample for mixing. This will contain a
-    ///                  more reverberation then the in place modified `speech` signal.
+    ///   more reverberation then the in place modified `speech` signal.
     pub fn transform<F>(
         &self,
         speech: &mut Array2<f32>,
