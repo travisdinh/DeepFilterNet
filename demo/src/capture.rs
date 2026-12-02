@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, SampleRate, Stream, StreamConfig, SupportedStreamConfigRange};
+use cpal::{BufferSize, Device, Stream, StreamConfig, SupportedStreamConfigRange};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use df::{tract::*, Complex32};
 use ndarray::prelude::*;
@@ -132,7 +132,7 @@ fn get_stream_config(
         "No suitable audio {} config found.",
         direction
     );
-    let sr = SampleRate(sample_rate);
+    let sr = sample_rate;
     for c in configs.iter() {
         if sr >= c.min_sample_rate() && sr <= c.max_sample_rate() {
             let mut c: StreamConfig = (*c).with_sample_rate(sr).into();
@@ -143,7 +143,7 @@ fn get_stream_config(
 
     if let Some(c) = configs.first() {
         let mut c: StreamConfig = (*c).with_max_sample_rate().into();
-        c.buffer_size = BufferSize::Fixed(get_frame_size() as u32 * c.sample_rate.0 / sample_rate);
+        c.buffer_size = BufferSize::Fixed(get_frame_size() as u32 * c.sample_rate / sample_rate);
         log::warn!("Using best matching config {:?}", c);
         return Some(c);
     }
@@ -156,7 +156,12 @@ impl AudioSink {
         let mut device = host.default_output_device().expect("no output device available");
         if let Some(device_str) = device_str {
             for avail_dev in host.output_devices()? {
-                if avail_dev.name()?.to_lowercase().contains(&device_str.to_lowercase()) {
+                if avail_dev
+                    .description()?
+                    .name()
+                    .to_lowercase()
+                    .contains(&device_str.to_lowercase())
+                {
                     device = avail_dev
                 }
             }
@@ -174,7 +179,7 @@ impl AudioSink {
         let ch = self.config.channels;
         let needs_upmix = ch > 1;
         let stream = self.device.build_output_stream(
-            &self.config,
+            self.config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let len = data.len() / ch as usize;
                 let mut n = 0;
@@ -204,12 +209,15 @@ impl AudioSink {
             None, // None=blocking, Some(Duration)=timeout
         )?;
         stream.play()?;
-        log::info!("Starting playback stream on device {}", self.device.name()?);
+        log::info!(
+            "Starting playback stream on device {}",
+            self.device.description()?.name()
+        );
         self.stream = Some(stream);
         Ok(())
     }
     fn sr(&self) -> u32 {
-        self.config.sample_rate.0
+        self.config.sample_rate
     }
     fn pause(&mut self) -> Result<()> {
         if let Some(s) = self.stream.as_mut() {
@@ -225,7 +233,12 @@ impl AudioSource {
         let mut device = host.default_input_device().expect("no output device available");
         if let Some(device_str) = device_str {
             for avail_dev in host.input_devices()? {
-                if avail_dev.name()?.to_lowercase().contains(&device_str.to_lowercase()) {
+                if avail_dev
+                    .description()?
+                    .name()
+                    .to_lowercase()
+                    .contains(&device_str.to_lowercase())
+                {
                     device = avail_dev
                 }
             }
@@ -243,7 +256,7 @@ impl AudioSource {
         let ch = self.config.channels;
         let needs_downmix = ch > 1;
         let stream = self.device.build_input_stream(
-            &self.config,
+            self.config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 let len = data.len() / ch as usize;
                 if log::log_enabled!(log::Level::Trace) {
@@ -270,13 +283,16 @@ impl AudioSource {
             move |err| log::error!("Error during audio output {:?}", err),
             None, // None=blocking, Some(Duration)=timeout
         )?;
-        log::info!("Starting caputre stream on device {}", self.device.name()?);
+        log::info!(
+            "Starting caputre stream on device {}",
+            self.device.description()?.name()
+        );
         stream.play()?;
         self.stream = Some(stream);
         Ok(())
     }
     fn sr(&self) -> u32 {
-        self.config.sample_rate.0
+        self.config.sample_rate
     }
     fn pause(&mut self) -> Result<()> {
         if let Some(s) = self.stream.as_mut() {
