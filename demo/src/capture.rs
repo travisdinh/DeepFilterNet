@@ -443,9 +443,9 @@ pub fn log_format(buf: &mut env_logger::fmt::Formatter, record: &log::Record) ->
 
     writeln!(
         buf,
-        "{} | {} | {} {}",
+        "{} | {level_style}{}{level_style:#} | {} {}",
         ts,
-        level_style.value(record.level()),
+        record.level(),
         module,
         record.args()
     )

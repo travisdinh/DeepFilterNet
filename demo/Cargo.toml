@@ -20,13 +20,13 @@ default-model-ll = ["deep_filter/default-model-ll"]
 thresholds = []
 
 [dependencies]
-iced = { version = "0.12", features = [
+iced = { version = "0.14", features = [
   "image",
   "debug",
   "tokio",
   "lazy",
 ], optional = true }
-itertools = "0.12"
+itertools = "0.15"
 crossbeam-channel = "0.5"
 image_rs = { package = "image", version = "0.24", optional = true }
 anyhow = "1.0"
@@ -40,5 +40,5 @@ deep_filter = { path = "../libDF/", default-features = false, features = [
 ndarray = "^0.17"
 rubato = "5.1"
 ringbuf = "0.6"
-env_logger = "0.10"
+env_logger = "0.11"
 log = { version = "0.4", features = ["std"] }
