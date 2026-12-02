@@ -7,9 +7,9 @@ import h5py
 import numpy as np
 import torch
 import torch.nn.functional as F
-import torchaudio as ta
 from torch import Tensor
 
+from df.audio_file import read_audio
 from df.scripts.prepare_data import encode
 
 
@@ -26,7 +26,7 @@ def windowed_energy(x: Tensor, ws: int, hop) -> Tensor:
 
 def load_encoded(buffer: np.ndarray, codec: str):
     # In some rare cases, torch audio failes to fully decode vorbis resulting in a way shorter signal
-    wav, _ = ta.load(io.BytesIO(buffer[...].tobytes()), format=codec.lower())
+    wav, _ = read_audio(io.BytesIO(buffer[...].tobytes()))
     return wav
 
 

@@ -8,11 +8,12 @@ import sys
 import h5py
 import numpy as np
 import torch
-import torchaudio as ta
+
+from df.audio_file import read_audio
 
 
 def load_encoded(buffer: np.ndarray, codec: str) -> torch.Tensor:
-    wav, _ = ta.load(io.BytesIO(buffer[...].tobytes()), format=codec)
+    wav, _ = read_audio(io.BytesIO(buffer[...].tobytes()))
     return wav
 
 

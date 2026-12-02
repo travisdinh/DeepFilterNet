@@ -1,13 +1,12 @@
 import os
 import sys
 
-import torchaudio as ta
-
+from df.audio_file import read_audio
 from df.visualization import plt, spec_figure
 
 
 def main(path: str):
-    audio, sr = ta.load(path)
+    audio, sr = read_audio(path)
     f = plt.figure(figsize=(10, 6))
     f.set_tight_layout(True)
     spec_figure(
