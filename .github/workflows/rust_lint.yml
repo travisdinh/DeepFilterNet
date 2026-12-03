@@ -17,10 +17,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # fmt needs nightly: rustfmt.toml uses unstable options.
+          # "1.91" is the workspace MSRV (`rust-version`, see scripts/compute_msrv.py); keep them in sync.
           - {command: fmt, rust: nightly, args: '--all -- --check', hdf5: false}
           - {command: clippy, rust: nightly, args: '-p df-demo --tests --all-features -- -D warnings', alsa: true}
           - {command: clippy, rust: nightly, args: '-p deep_filter --tests --all-features -- -D warnings', hdf5: true}
+          - {command: clippy, rust: stable, args: '-p deep_filter --tests --all-features -- -D warnings', hdf5: true}
+          - {command: clippy, rust: "1.91", args: '-p deep_filter --tests --all-features -- -D warnings', hdf5: true}
+          # Cargo rejects the build if a workspace crate's rust-version is above the toolchain.
+          - {command: check, rust: "1.91", args: '--workspace', hdf5: true, alsa: true}
           - {command: test, rust: stable, args: '--all-features -p deep_filter', hdf5: true}
+          - {command: test, rust: "1.91", args: '--all-features -p deep_filter', hdf5: true}
           - {command: build, rust: stable, args: '-p deep_filter', hdf5: false}
           - {command: build, rust: stable, args: '-p DeepFilterLib', hdf5: false}
           - {command: build, rust: stable, args: '-p DeepFilterDataLoader', hdf5: true}
@@ -42,7 +49,7 @@ jobs:
         run: |
           sudo apt-get update && \
           sudo apt-get install libhdf5-dev
-      - name: Install HDF5
+      - name: Install ALSA
         if: matrix.alsa == true
         run: |
           sudo apt-get update && \

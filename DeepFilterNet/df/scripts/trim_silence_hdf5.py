@@ -7,9 +7,9 @@ import h5py
 import numpy as np
 import torch
 import torch.nn.functional as F
-import torchaudio as ta
 from torch import Tensor
 
+from df.audio_file import read_audio
 from df.scripts.prepare_data import encode
 
 
@@ -26,7 +26,7 @@ def windowed_energy(x: Tensor, ws: int, hop) -> Tensor:
 
 def load_encoded(buffer: np.ndarray, codec: str):
     # In some rare cases, torch audio failes to fully decode vorbis resulting in a way shorter signal
-    wav, _ = ta.load(io.BytesIO(buffer[...].tobytes()), format=codec.lower())
+    wav, _ = read_audio(io.BytesIO(buffer[...].tobytes()))
     return wav
 
 
@@ -57,9 +57,10 @@ def trim(audio: Tensor, sr: int) -> (Tensor, bool):
 def main(path: str):
     assert os.path.isfile(path)
     group = sys.argv[2] if len(sys.argv) > 2 else "speech"
-    with h5py.File(path, "r", libver="latest") as fr, h5py.File(
-        path.replace(".hdf5", "_trimmed.hdf5"), "w", libver="latest"
-    ) as fw:
+    with (
+        h5py.File(path, "r", libver="latest") as fr,
+        h5py.File(path.replace(".hdf5", "_trimmed.hdf5"), "w", libver="latest") as fw,
+    ):
         assert group in fr
         grp = fw.create_group(group)
         sr = int(fr.attrs["sr"])

@@ -23,14 +23,17 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          target: ${{ matrix.target }}
+          target: wasm32-unknown-unknown
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
       # https://rustwasm.github.io/wasm-pack/installer/
       - name: Install wasm-pack
-        run: cargo install wasm-pack
+        run: cargo install wasm-pack --locked
 
+      # Installs the wasm-bindgen CLI that matches the crate version in Cargo.lock, then builds.
       - name: Build wasm package
-        run: wasm-pack build libDF --target no-modules --features wasm
+        run: sh -ex scripts/build_wasm_package.sh
 
       - uses: actions/upload-artifact@v4
         with:

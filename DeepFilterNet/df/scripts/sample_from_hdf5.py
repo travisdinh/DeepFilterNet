@@ -8,12 +8,13 @@ from typing import Optional
 import h5py
 import numpy as np
 import torch
-import torchaudio as ta
+
+from df.audio_file import read_audio, write_audio
 
 
 def load_encoded(buffer: np.ndarray, codec: str):
     # In some rare cases, torch audio failes to fully decode vorbis resulting in a way shorter signal
-    wav, _ = ta.load(io.BytesIO(buffer[...].tobytes()), format=codec.lower())
+    wav, _ = read_audio(io.BytesIO(buffer[...].tobytes()))
     return wav
 
 
@@ -32,7 +33,7 @@ def save_sample(group, key: str, codec: str, out_dir: str, sr: int, n_channels: 
     if n_channels is not None and n_channels > 0:
         assert sample.dim() == 2, f"but got sample with shape {sample.shape}"
         sample = sample[:n_channels]
-    ta.save(outname, sample, sample_rate=sr)
+    write_audio(outname, sample, sr)
 
 
 def main():

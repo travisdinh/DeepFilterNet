@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 use ndarray::{concatenate, prelude::*, Slice};
-use ndarray_rand::rand::{prelude::IteratorRandom, seq::SliceRandom, Rng};
+use ndarray_rand::rand::{prelude::IteratorRandom, seq::IndexedRandom, Rng};
 use ndarray_rand::{rand_distr::Normal, rand_distr::Uniform, RandomExt};
 use thiserror::Error;
 
@@ -140,7 +140,7 @@ pub struct RandLFilt {
 }
 impl RandLFilt {
     pub fn new(p: f32, a: f32, b: f32) -> Self {
-        let uniform = Uniform::new_inclusive(a, b);
+        let uniform = Uniform::new_inclusive(a, b).expect("a <= b");
         RandLFilt { prob: p, uniform }
     }
     fn sample_ab(&self) -> Result<[f32; 2]> {
@@ -865,7 +865,7 @@ impl RandReverbSim {
         let primes = [2, 3, 5, 7, 11];
         let mut factors = [0u32; 5];
         for (p, f) in primes.iter().zip(factors.iter_mut()) {
-            while missing % p == 0 {
+            while missing.is_multiple_of(*p) {
                 missing /= p;
                 *f += 1;
             }
@@ -921,7 +921,7 @@ impl RandReverbSim {
     /// # Returns
     ///
     /// * `speech_rev` - An optional reverberant speech sample for mixing. This will contain a
-    ///                  more reverberation then the in place modified `speech` signal.
+    ///   more reverberation then the in place modified `speech` signal.
     pub fn transform<F>(
         &self,
         speech: &mut Array2<f32>,

@@ -73,7 +73,13 @@ If you want to use the pytorch backend e.g. for GPU processing, see further belo
 
 ### DeepFilterNet Framework
 
-This framework supports Linux, MacOS and Windows. Training is only tested under Linux. The framework is structured as follows:
+This framework supports Linux, MacOS and Windows. Training is only tested under Linux.
+
+Requirements:
+* Python >= 3.10 (3.8 and 3.9 are no longer supported), numpy >= 1.26, pytorch >= 2.4. The CI covers Python 3.10 to 3.13.
+* Rust >= 1.91 (minimum supported Rust version, MSRV) for building libDF, the Python extensions, the LADSPA plugin and the demo.
+
+The framework is structured as follows:
 
 * `libDF` contains Rust code used for data loading and augmentation.
 * `DeepFilterNet` contains DeepFilterNet code training, evaluation and visualization as well as pretrained model weights.
@@ -86,8 +92,8 @@ This framework supports Linux, MacOS and Windows. Training is only tested under 
 
 Install the DeepFilterNet Python wheel via pip:
 ```bash
-# Install cpu/cuda pytorch (>=1.9) dependency from pytorch.org, e.g.:
-pip install torch torchaudio -f https://download.pytorch.org/whl/cpu/torch_stable.html
+# Install cpu/cuda pytorch (>=2.4) dependency from pytorch.org, e.g.:
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 # Install DeepFilterNet
 pip install deepfilternet
 # Or install DeepFilterNet including data loading functionality for training (Linux only)
@@ -109,8 +115,8 @@ Installation of python dependencies and libDF:
 ```bash
 cd path/to/DeepFilterNet/  # cd into repository
 # Recommended: Install or activate a python env
-# Mandatory: Install cpu/cuda pytorch (>=1.8) dependency from pytorch.org, e.g.:
-pip install torch torchaudio -f https://download.pytorch.org/whl/cpu/torch_stable.html
+# Mandatory: Install cpu/cuda pytorch (>=2.4) dependency from pytorch.org, e.g.:
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 # Install build dependencies used to compile libdf and DeepFilterNet python wheels
 pip install maturin poetry
 
@@ -125,9 +131,11 @@ export PYTHONPATH=$PWD/DeepFilterNet # And set the python path correctly
 # Build and install libdf python package required for enhance.py
 maturin develop --release -m pyDF/Cargo.toml
 # *Optional*: Install libdfdata python package with dataset and dataloading functionality for training
-# Required build dependency: HDF5 headers (e.g. ubuntu: libhdf5-dev)
+# Required build dependency: HDF5 >= 1.10 headers and library (e.g. ubuntu: libhdf5-dev), found via
+# pkg-config or the HDF5_DIR environment variable
 maturin develop --release -m pyDF-data/Cargo.toml
-# If you have troubles with hdf5 you may try to build and link hdf5 statically:
+# If you have troubles with hdf5 you may try to build and link hdf5 statically
+# (compiles HDF5 from source, requires cmake and a C compiler):
 maturin develop --release --features hdf5-static -m pyDF-data/Cargo.toml
 ```
 

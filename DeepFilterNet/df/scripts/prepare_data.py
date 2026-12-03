@@ -11,11 +11,11 @@ from typing import List, Optional
 import h5py as h5
 import numpy as np
 import torch
-import torchaudio
 from loguru import logger
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
+from df.audio_file import audio_info, read_audio, write_audio
 from df.io import resample
 from df.logger import init_logger
 
@@ -118,13 +118,13 @@ class PreProcessingDataset(Dataset):
     def read(self, file: str) -> Tensor:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            meta = torchaudio.info(file)
+            meta = audio_info(file)
             if meta.sample_rate != self.sr:
                 # Load as normalized float32 and resample
-                x, sr = torchaudio.load(file, normalize=True)
+                x, sr = read_audio(file, normalize=True)
                 x = resample(x, sr, new_sr=self.sr, method="kaiser_best")
             else:
-                x, sr = torchaudio.load(file, normalize=False)
+                x, sr = read_audio(file, normalize=False)
             if self.mono and x.shape[0] > 1:
                 x = x.mean(0, keepdim=True)
             if x.dim() == 1:
@@ -147,11 +147,11 @@ class PreProcessingDataset(Dataset):
 def encode(x: Tensor, sr: int, codec: str, compression: Optional[int] = None) -> np.ndarray:
     if codec == "vorbis":
         with NamedTemporaryFile(suffix=".ogg") as tf:
-            torchaudio.save(tf.name, x, sr, format="vorbis", compression=compression)
+            write_audio(tf.name, x, sr, format="vorbis", compression=compression)
             x = np.array(list(tf.read()), dtype=np.uint8)  # Return binary buffer as numpy array
     elif codec == "flac":
         with NamedTemporaryFile(suffix=".flac") as tf:
-            torchaudio.save(
+            write_audio(
                 tf.name,
                 x,
                 sr,

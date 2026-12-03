@@ -1,7 +1,6 @@
-use std::mem::MaybeUninit;
-
 use ndarray::{prelude::*, Slice};
-use rubato::{FftFixedInOut, Resampler};
+use rubato::audioadapter_buffers::direct::SequentialSlice;
+use rubato::{Fft, FixedSync, Resampler};
 use thiserror::Error;
 
 use crate::*;
@@ -308,7 +307,7 @@ pub fn erb_norm(
     let mut state = state.unwrap_or_else(|| {
         let b = input.len_of(Axis(2));
         let state_ch0 = Array1::<f32>::linspace(MEAN_NORM_INIT[0], MEAN_NORM_INIT[1], b)
-            .into_shape([1, b])
+            .into_shape_with_order([1, b])
             .unwrap();
         let mut state = state_ch0.clone();
         for _ in 1..input.len_of(Axis(0)) {
@@ -339,7 +338,7 @@ pub fn unit_norm(
     let mut state = state.unwrap_or_else(|| {
         let f = input.len_of(Axis(2));
         let state_ch0 = Array1::<f32>::linspace(UNIT_NORM_INIT[0], UNIT_NORM_INIT[1], f)
-            .into_shape([1, f])
+            .into_shape_with_order([1, f])
             .unwrap();
         let mut state = state_ch0.clone();
         for _ in 1..input.len_of(Axis(0)) {
@@ -373,6 +372,8 @@ pub(crate) fn low_pass_resample(
     Ok(x)
 }
 /// Resample using a synchronous resample from rubato
+///
+/// The output has `ceil(len * new_sr / sr)` frames with the resampler's startup delay trimmed.
 pub fn resample(
     x: ArrayView2<f32>,
     sr: usize,
@@ -381,57 +382,25 @@ pub fn resample(
 ) -> Result<Array2<f32>> {
     let channels = x.len_of(Axis(0));
     let len = x.len_of(Axis(1));
-    let out_len = (len as f32 * new_sr as f32 / sr as f32).ceil() as usize;
     let chunk_size = chunk_size.unwrap_or(2048);
-    let mut resampler = FftFixedInOut::<f32>::new(sr, new_sr, chunk_size, channels)
+    let mut resampler = Fft::<f32>::new(sr, new_sr, chunk_size, channels, FixedSync::Both)
         .expect("Could not initialize resampler");
-    let chunk_size = resampler.input_frames_max();
-    // One extra to get the remaining resampler state buffer
-    let num_chunks = (len as f32 / chunk_size as f32).ceil() as usize + 1;
-    let chunk_size_out = resampler.output_frames_max();
-    let mut out = Array2::uninit((channels, chunk_size_out * num_chunks));
-    let mut inbuf = resampler.input_buffer_allocate(true);
-    let mut outbuf = resampler.output_buffer_allocate(true);
-    let mut out_chunk_iter = out.axis_chunks_iter_mut(Axis(1), chunk_size_out);
-    for chunk in x.axis_chunks_iter(Axis(1), chunk_size) {
-        for (chunk_ch, buf_ch) in chunk.axis_iter(Axis(0)).zip(inbuf.iter_mut()) {
-            if chunk_ch.len() == chunk_size {
-                chunk_ch.assign_to(buf_ch);
-            } else {
-                chunk_ch.assign_to(&mut buf_ch[..chunk_ch.len()]);
-                for b in buf_ch[chunk_ch.len()..].iter_mut() {
-                    *b = 0. // Zero pad
-                }
-            }
-        }
-        resampler.process_into_buffer(&inbuf, &mut outbuf, None)?;
-        for (res_ch, mut out_ch) in
-            outbuf.iter().zip(out_chunk_iter.next().unwrap().axis_iter_mut(Axis(0)))
-        {
-            debug_assert_eq!(res_ch.len(), out_ch.len());
-            for (&x, y) in res_ch.iter().zip(out_ch.iter_mut()) {
-                *y = MaybeUninit::new(x);
-            }
-        }
-    }
-    // Another round with zeros to get remaining state buffer
-    for in_ch in inbuf.iter_mut() {
-        in_ch.fill(0.)
-    }
-    resampler.process_into_buffer(&inbuf, &mut outbuf, None)?;
-    for (res_ch, mut out_ch) in
-        outbuf.iter().zip(out_chunk_iter.next().unwrap().axis_iter_mut(Axis(0)))
-    {
-        debug_assert_eq!(res_ch.len(), out_ch.len());
-        for (&x, y) in res_ch.iter().zip(out_ch.iter_mut()) {
-            *y = MaybeUninit::new(x);
-        }
-    }
-    let mut out = unsafe { out.assume_init() };
-    out.slice_axis_inplace(
-        Axis(1),
-        Slice::from(chunk_size_out / 2..chunk_size_out / 2 + out_len),
-    );
+    // A (channels, len) row-major array is exactly rubato's sequential channel layout.
+    let x = x.as_standard_layout();
+    let input = SequentialSlice::new(x.as_slice().expect("standard layout"), channels, len)
+        .expect("input size matches the array shape");
+    let max_out_len = resampler.process_all_needed_output_len(len);
+    let mut out = Array2::<f32>::zeros((channels, max_out_len));
+    let mut output = SequentialSlice::new_mut(
+        out.as_slice_mut().expect("freshly allocated"),
+        channels,
+        max_out_len,
+    )
+    .expect("output size matches the array shape");
+    let (_, produced) = resampler.process_all_into_buffer(&input, &mut output, len, None)?;
+    // rubato derives the length from a float ratio, which can round up by one frame.
+    let out_len = ((len * new_sr) as f64 / sr as f64).ceil() as usize;
+    out.slice_axis_inplace(Axis(1), Slice::from(0..out_len.min(produced)));
     Ok(out)
 }
 
@@ -502,7 +471,7 @@ fn bw_filterbank(center_freqs: &[f32], cutoff_bins: &[f32; 8]) -> Result<Array2<
             o[7] += 1.
         }
     }
-    let sum = out.sum_axis(Axis(0)).into_shape((1, 8))?;
+    let sum = out.sum_axis(Axis(0)).into_shape_with_order((1, 8))?;
     Ok(out / sum)
 }
 
@@ -634,6 +603,45 @@ mod tests {
         }
         write_wav_iter("../out/original.wav", sample.iter(), sr as u32, ch).unwrap();
         write_wav_iter("../out/stft_istft.wav", out.iter(), sr as u32, ch).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn test_resample_sine_44100_48000() -> Result<()> {
+        let (sr_in, sr_out, freq, amp) = (44100usize, 48000usize, 1000f32, 0.5f32);
+        let x = Array2::from_shape_fn((1, sr_in), |(_, i)| {
+            amp * (2. * std::f32::consts::PI * freq * i as f32 / sr_in as f32).sin()
+        });
+        let y = resample(x.view(), sr_in, sr_out, None)?;
+        // Length contract: ceil(len * new_sr / sr)
+        assert_eq!(y.dim(), (1, sr_out));
+        // Fit amplitude/phase of the 1 kHz tone on the interior (skips the filter ramp at both
+        // edges) so the check does not depend on a particular filter delay.
+        let edge = 1024;
+        let w = 2. * std::f64::consts::PI * freq as f64 / sr_out as f64;
+        let (mut c, mut s, mut n) = (0f64, 0f64, 0f64);
+        for i in edge..sr_out - edge {
+            c += y[[0, i]] as f64 * (w * i as f64).cos();
+            s += y[[0, i]] as f64 * (w * i as f64).sin();
+            n += 1.;
+        }
+        let (a, b) = (2. * s / n, 2. * c / n); // y ~ a*sin(wt) + b*cos(wt)
+        let rms_res = ((edge..sr_out - edge)
+            .map(|i| {
+                (y[[0, i]] as f64 - a * (w * i as f64).sin() - b * (w * i as f64).cos()).powi(2)
+            })
+            .sum::<f64>()
+            / n)
+            .sqrt();
+        let delay = -b.atan2(a) / w; // in output samples
+        assert!(
+            (a.hypot(b) - amp as f64).abs() < 2e-3,
+            "amplitude {}",
+            a.hypot(b)
+        );
+        assert!(rms_res < 1e-3, "residual rms {rms_res}");
+        // low_pass_resample relies on the round trip staying aligned to within a sample.
+        assert!(delay.abs() < 1., "alignment offset {delay} samples");
         Ok(())
     }
 

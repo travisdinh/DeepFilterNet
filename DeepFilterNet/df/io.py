@@ -2,51 +2,42 @@ import os
 from typing import Any, Dict, Optional, Tuple, Union
 
 import torch
-import torchaudio as ta
 from loguru import logger
 from numpy import ndarray
 from torch import Tensor
+from torchaudio.functional import resample as ta_resample
 
-try:
-    from torchaudio import AudioMetaData
-
-    TA_RESAMPLE_SINC = "sinc_interp_hann"
-    TA_RESAMPLE_KAISER = "sinc_interp_kaiser"
-except ImportError:
-    from torchaudio.backend.common import AudioMetaData
-
-    TA_RESAMPLE_SINC = "sinc_interpolation"
-    TA_RESAMPLE_KAISER = "kaiser_window"
-
+from df.audio_file import AudioMetaData, audio_info, read_audio, write_audio
 from df.logger import warn_once
 from df.utils import download_file, get_cache_dir, get_git_root
+
+TA_RESAMPLE_SINC = "sinc_interp_hann"
+TA_RESAMPLE_KAISER = "sinc_interp_kaiser"
 
 
 def load_audio(
     file: str, sr: Optional[int] = None, verbose=True, **kwargs
 ) -> Tuple[Tensor, AudioMetaData]:
-    """Loads an audio file using torchaudio.
+    """Loads an audio file.
 
     Args:
         file (str): Path to an audio file.
         sr (int): Optionally resample audio to specified target sampling rate.
-        **kwargs: Passed to torchaudio.load(). Depends on the backend. The resample method
-            may be set via `method` which is passed to `resample()`.
+        **kwargs: `normalize`, `frame_offset`, `num_frames` and `channels_first` are passed to
+            `read_audio()`. The resample method may be set via `method` which is passed to
+            `resample()`.
 
     Returns:
         audio (Tensor): Audio tensor of shape [C, T], if channels_first=True (default).
         info (AudioMetaData): Meta data of the original audio file. Contains the original sr.
     """
-    ikwargs = {}
-    if "format" in kwargs:
-        ikwargs["format"] = kwargs["format"]
     rkwargs = {}
     if "method" in kwargs:
         rkwargs["method"] = kwargs.pop("method")
-    info: AudioMetaData = ta.info(file, **ikwargs)
+    info = audio_info(file)
     if "num_frames" in kwargs and sr is not None:
         kwargs["num_frames"] *= info.sample_rate // sr
-    audio, orig_sr = ta.load(file, **kwargs)
+    audio, orig_sr = read_audio(file, **kwargs)
     if sr is not None and orig_sr != sr:
         if verbose:
             warn_once(
@@ -81,13 +72,7 @@ def save_audio(
         audio = (audio * (1 << 15)).to(torch.int16)
     if dtype == torch.float32 and audio.dtype != torch.float32:
         audio = audio.to(torch.float32) / (1 << 15)
-    ta.save(outpath, audio, sr)
-
-
-try:
-    from torchaudio.functional import resample as ta_resample
-except ImportError:
-    from torchaudio.compliance.kaldi import resample_waveform as ta_resample  # type: ignore
+    write_audio(outpath, audio, sr)
 
 
 def get_resample_params(method: str) -> Dict[str, Any]:

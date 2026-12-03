@@ -23,27 +23,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: "ubuntu-latest"
-          # - os: "macos-latest"  # Fails to install hdf5 from git
-          - os: "windows-latest"
+          - {os: "ubuntu-latest", python: "3.10"}
+          - {os: "ubuntu-latest", python: "3.13"}
+          - {os: "macos-latest", python: "3.13"}
+          - {os: "windows-latest", python: "3.13"}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Echo git tag
+        env:
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          FIRST_COMMIT_MESSAGE: ${{ github.event.commits[0].message }}
         run: |
-          echo "git tag: ${{github.event.head_commit.message}}"
-          echo "git tag: ${{github.event.commits[0].message}}"
+          echo "git tag: $HEAD_COMMIT_MESSAGE"
+          echo "git tag: $FIRST_COMMIT_MESSAGE"
           echo "DF version:  $(scripts/get_version.sh)"
           echo "DF_VERSION=$(scripts/get_version.sh)" >> $GITHUB_ENV
       - name: should it be skipped?
         env:
           COMMIT_FILTER: '^v[0-9]+.[0-9]+.[0-9]+$'
         run: |
-          readonly local last_commit_log=$(git log -1 --pretty=format:"%s")
+          readonly last_commit_log=$(git log -1 --pretty=format:"%s")
           echo "last commit log: $last_commit_log"
-          readonly local filter_count=$(echo "$last_commit_log" | grep -E -c "$COMMIT_FILTER" )
+          readonly filter_count=$(echo "$last_commit_log" | grep -E -c "$COMMIT_FILTER" )
           if ! [[ "$filter_count" -eq 0 ]]; then
             echo "the last commit log \"$last_commit_log\" contains \"$COMMIT_FILTER\", stopping"
             exit 78
@@ -52,12 +56,6 @@ jobs:
         uses: styfle/cancel-workflow-action@0.12.1
         with:
           access_token: ${{ github.token }}
-      # Soundfile backend for torchaudio
-      - name: Set Extra Dependency Windows
-        if: matrix.os == 'windows-latest'
-        run: |
-          echo "EXTRA=-E soundfile" >> $GITHUB_ENV
-
       # Rust installation
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
@@ -74,7 +72,7 @@ jobs:
         with:
           cache: 'pip'
           cache-dependency-path: '**/pyproject.toml'
-          python-version: "3.10"
+          python-version: ${{ matrix.python }}
       - name: Load cached Poetry installation
         if: matrix.os != 'windows-latest'
         uses: actions/cache@v4
@@ -111,7 +109,7 @@ jobs:
         working-directory: DeepFilterNet
         run: |
           poetry --version
-          poetry install -vvv --no-interaction -E eval -E dnsmos-local ${{env.EXTRA}}
+          poetry install -vvv --no-interaction -E eval -E dnsmos-local
           echo "Installing pytorch"
           poetry run poe install-torch-cpu
           poetry run poe install-dnsmos-utils
@@ -120,7 +118,7 @@ jobs:
         working-directory: DeepFilterNet
         run: |
           poetry --version
-          poetry install -vvv --no-interaction -E dnsmos-local ${{env.EXTRA}}
+          poetry install -vvv --no-interaction -E dnsmos-local
           echo "Installing pytorch"
           poetry run poe install-torch-cpu
           echo "Installing eval-utils"

@@ -14,10 +14,10 @@ args = parser.parse_args()
 def load_encoded(buffer, codec: str):
     import io
 
-    import torchaudio as ta
+    from df.audio_file import read_audio
 
     # In some rare cases, torch audio failes to fully decode vorbis resulting in a way shorter signal
-    wav, _ = ta.load(io.BytesIO(buffer[...].tobytes()), format=codec.lower())
+    wav, _ = read_audio(io.BytesIO(buffer[...].tobytes()))
     return wav
 
 

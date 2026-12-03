@@ -27,7 +27,6 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: stable
-          target: ${{ matrix.target }}
       - name: Get the release version from the tag
         shell: bash
         if: env.DF_VERSION == ''
@@ -54,18 +53,18 @@ jobs:
       fail-fast: false
       matrix:
         python:
-          - version: "3.8"
-            tag: "38"
-            abi: cp38-cp38
-          - version: "3.9"
-            tag: "39"
-            abi: cp39-cp39
           - version: "3.10"
             tag: "310"
             abi: cp310-cp310
           - version: "3.11"
             tag: "311"
             abi: cp311-cp311
+          - version: "3.12"
+            tag: "312"
+            abi: cp312-cp312
+          - version: "3.13"
+            tag: "313"
+            abi: cp313-cp313
         df_wheel: ["pyDF", "pyDF-data"]
         build: [linux-x86, linux-arm-aarch64, macos-x86, macos-aarch64, win-msvc]
         include:
@@ -83,10 +82,10 @@ jobs:
             # target: armv7-unknown-linux-gnueabihf
             # container: ghcr.io/rust-cross/manylinux_2_28-cross:armv7
           - build: macos-x86
-            os: macos-13
+            os: macos-15-intel
             target: x86_64-apple-darwin
           - build: macos-aarch64
-            os: macos-13
+            os: macos-14
             target: aarch64-apple-darwin
           - build: win-msvc
             os: windows-2022
@@ -108,9 +107,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Echo git tag
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           echo "OS: ${{runner.os}}"
-          echo "git tag: ${{github.event.head_commit.message}}"
+          echo "git tag: $COMMIT_MESSAGE"
 
       - name: Show DF version
         run: |
@@ -142,7 +143,7 @@ jobs:
 
       - name: Install Maturin
         run: |
-          python -m pip install maturin
+          python -m pip install "maturin>=1.9,<2"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -229,7 +230,7 @@ jobs:
           name: deepfilternet-wheels-${{ env.DF_VERSION }}
           path: deepfilternet-wheels
       - name: Install Maturin
-        run: python -m pip install maturin
+        run: python -m pip install "maturin>=1.9,<2"
       - name: Publish
         shell: bash
         env:
@@ -252,12 +253,14 @@ jobs:
         manylinux: [2014]
         python:
           # CPython
-          - version: "3.8"
-            abi: cp38-cp38
-          - version: "3.9"
-            abi: cp39-cp39
           - version: "3.10"
             abi: cp310-cp310
+          - version: "3.11"
+            abi: cp311-cp311
+          - version: "3.12"
+            abi: cp312-cp312
+          - version: "3.13"
+            abi: cp313-cp313
         platform:
           - target: aarch64-unknown-linux-gnu
             arch: aarch64
@@ -279,9 +282,9 @@ jobs:
           echo "PYO3_CROSS_LIB_DIR=/opt/python/${{matrix.python.abi}}" >> $GITHUB_ENV
       - name: Build DeepFilterLib wheel
         run: |
-          sudo python3 -m pip install maturin
+          sudo python3 -m pip install "maturin>=1.9,<2"
           maturin build --release -o dist \
-            -i python3.9 \
+            -i python${{ matrix.python.version }} \
             --target ${{ matrix.platform.target }} \
             --manylinux ${{ matrix.manylinux }} \
             -m pyDF/Cargo.toml
@@ -322,10 +325,10 @@ jobs:
             os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
           - build: macos-x86
-            os: macos-13
+            os: macos-15-intel
             target: x86_64-apple-darwin
           - build: macos-aarch64
-            os: macos-13
+            os: macos-14
             target: aarch64-apple-darwin
           - build: win-msvc
             os: windows-2022

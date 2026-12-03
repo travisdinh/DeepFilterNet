@@ -1,26 +1,27 @@
 use std::env;
 use std::fmt::Display;
 use std::io::{self, stdout, Write};
-use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Once,
+    Arc, Mutex, Once,
 };
 use std::thread::{self, sleep, JoinHandle};
 use std::time::Duration;
 
 use anyhow::Result;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, SampleRate, Stream, StreamConfig, SupportedStreamConfigRange};
+use cpal::{BufferSize, Device, Stream, StreamConfig, SupportedStreamConfigRange};
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use df::{tract::*, Complex32};
 use ndarray::prelude::*;
-use ringbuf::{producer::PostponedProducer, Consumer, HeapRb, SharedRb};
-use rubato::{FftFixedIn, FftFixedOut, Resampler};
+use ringbuf::traits::{Consumer, Observer, Producer, Split};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
 
-pub type RbProd = PostponedProducer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
-pub type RbCons = Consumer<f32, Arc<SharedRb<f32, Vec<MaybeUninit<f32>>>>>;
+pub type RbProd = HeapProd<f32>;
+pub type RbCons = HeapCons<f32>;
 pub type SendLsnr = Sender<f32>;
 pub type RecvLsnr = Receiver<f32>;
 pub type SendSpec = Sender<Box<[f32]>>;
@@ -29,8 +30,8 @@ pub type SendControl = Sender<(DfControl, f32)>;
 pub type RecvControl = Receiver<(DfControl, f32)>;
 
 pub(crate) static INIT_LOGGER: Once = Once::new();
-pub(crate) static mut MODEL_PATH: Option<PathBuf> = None;
-static mut MODEL: Option<DfTract> = None;
+pub(crate) static MODEL_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static MODEL: Mutex<Option<DfTract>> = Mutex::new(None);
 
 const SAMPLE_FORMAT: cpal::SampleFormat = cpal::SampleFormat::F32;
 
@@ -56,11 +57,9 @@ pub enum DfControl {
 
 /// Initialize DF model and returns sample rate, frame size, and number of frequency bins
 fn init_df(model_path: Option<PathBuf>, channels: usize) -> (usize, usize, usize) {
-    unsafe {
-        if let Some(m) = MODEL.as_ref() {
-            if m.ch == channels {
-                return (m.sr, m.hop_size, m.n_freqs);
-            }
+    if let Some(m) = MODEL.lock().unwrap().as_ref() {
+        if m.ch == channels {
+            return (m.sr, m.hop_size, m.n_freqs);
         }
     }
     // let df_params = DfParams::default();
@@ -72,12 +71,12 @@ fn init_df(model_path: Option<PathBuf>, channels: usize) -> (usize, usize, usize
     let r_params = RuntimeParams::default_with_ch(channels);
     let df = DfTract::new(df_params, &r_params).expect("Could not initialize DeepFilter runtime");
     let (sr, frame_size, freq_size) = (df.sr, df.hop_size, df.n_freqs);
-    unsafe { MODEL = Some(df) };
+    *MODEL.lock().unwrap() = Some(df);
     (sr, frame_size, freq_size)
 }
 
-unsafe fn get_frame_size() -> usize {
-    let df = MODEL.clone().unwrap();
+fn get_frame_size() -> usize {
+    let df = MODEL.lock().unwrap().clone().unwrap();
     df.hop_size
 }
 
@@ -117,14 +116,14 @@ fn get_stream_config(
     let all_configs = get_all_configs(device, direction);
     for c in all_configs.iter() {
         if c.channels() == 1 && c.sample_format() == SAMPLE_FORMAT {
-            log::debug!("Found audio {} config: {:?}", direction, &c);
+            log::debug!("Found audio {} config: {:?}", direction, c);
             configs.push(*c);
         }
     }
     // Further add multi-channel configs if no mono was found. The signal will be downmixed later.
     for c in all_configs.iter() {
         if c.channels() >= 2 && c.sample_format() == SAMPLE_FORMAT {
-            log::debug!("Found audio source config: {:?}", &c);
+            log::debug!("Found audio source config: {:?}", c);
             configs.push(*c);
         }
     }
@@ -133,19 +132,18 @@ fn get_stream_config(
         "No suitable audio {} config found.",
         direction
     );
-    let sr = SampleRate(sample_rate);
+    let sr = sample_rate;
     for c in configs.iter() {
         if sr >= c.min_sample_rate() && sr <= c.max_sample_rate() {
             let mut c: StreamConfig = (*c).with_sample_rate(sr).into();
-            c.buffer_size = BufferSize::Fixed(unsafe { get_frame_size() } as u32);
+            c.buffer_size = BufferSize::Fixed(get_frame_size() as u32);
             return Some(c);
         }
     }
 
     if let Some(c) = configs.first() {
         let mut c: StreamConfig = (*c).with_max_sample_rate().into();
-        c.buffer_size =
-            BufferSize::Fixed(unsafe { get_frame_size() } as u32 * c.sample_rate.0 / sample_rate);
+        c.buffer_size = BufferSize::Fixed(get_frame_size() as u32 * c.sample_rate / sample_rate);
         log::warn!("Using best matching config {:?}", c);
         return Some(c);
     }
@@ -158,7 +156,12 @@ impl AudioSink {
         let mut device = host.default_output_device().expect("no output device available");
         if let Some(device_str) = device_str {
             for avail_dev in host.output_devices()? {
-                if avail_dev.name()?.to_lowercase().contains(&device_str.to_lowercase()) {
+                if avail_dev
+                    .description()?
+                    .name()
+                    .to_lowercase()
+                    .contains(&device_str.to_lowercase())
+                {
                     device = avail_dev
                 }
             }
@@ -176,7 +179,7 @@ impl AudioSink {
         let ch = self.config.channels;
         let needs_upmix = ch > 1;
         let stream = self.device.build_output_stream(
-            &self.config,
+            self.config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 let len = data.len() / ch as usize;
                 let mut n = 0;
@@ -206,12 +209,15 @@ impl AudioSink {
             None, // None=blocking, Some(Duration)=timeout
         )?;
         stream.play()?;
-        log::info!("Starting playback stream on device {}", self.device.name()?);
+        log::info!(
+            "Starting playback stream on device {}",
+            self.device.description()?.name()
+        );
         self.stream = Some(stream);
         Ok(())
     }
     fn sr(&self) -> u32 {
-        self.config.sample_rate.0
+        self.config.sample_rate
     }
     fn pause(&mut self) -> Result<()> {
         if let Some(s) = self.stream.as_mut() {
@@ -227,7 +233,12 @@ impl AudioSource {
         let mut device = host.default_input_device().expect("no output device available");
         if let Some(device_str) = device_str {
             for avail_dev in host.input_devices()? {
-                if avail_dev.name()?.to_lowercase().contains(&device_str.to_lowercase()) {
+                if avail_dev
+                    .description()?
+                    .name()
+                    .to_lowercase()
+                    .contains(&device_str.to_lowercase())
+                {
                     device = avail_dev
                 }
             }
@@ -245,7 +256,7 @@ impl AudioSource {
         let ch = self.config.channels;
         let needs_downmix = ch > 1;
         let stream = self.device.build_input_stream(
-            &self.config,
+            self.config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 let len = data.len() / ch as usize;
                 if log::log_enabled!(log::Level::Trace) {
@@ -266,19 +277,21 @@ impl AudioSource {
                         n += rb.push_slice(&data[n..]);
                     }
                 }
-                rb.sync();
                 debug_assert_eq!(n, len);
             },
             move |err| log::error!("Error during audio output {:?}", err),
             None, // None=blocking, Some(Duration)=timeout
         )?;
-        log::info!("Starting caputre stream on device {}", self.device.name()?);
+        log::info!(
+            "Starting caputre stream on device {}",
+            self.device.description()?.name()
+        );
         stream.play()?;
         self.stream = Some(stream);
         Ok(())
     }
     fn sr(&self) -> u32 {
-        self.config.sample_rate.0
+        self.config.sample_rate
     }
     fn pause(&mut self) -> Result<()> {
         if let Some(s) = self.stream.as_mut() {
@@ -329,7 +342,7 @@ fn get_worker_fn(
         (None, None, None)
     };
     move || {
-        let mut df = unsafe { MODEL.clone().unwrap() };
+        let mut df = MODEL.lock().unwrap().clone().unwrap();
         debug_assert_eq!(df.ch, 1); // Processing for more channels are not implemented yet
         let mut inframe = Array2::zeros((df.ch, df.hop_size));
         let mut outframe = inframe.clone();
@@ -338,26 +351,25 @@ fn get_worker_fn(
         has_init.store(true, Ordering::Relaxed);
         log::info!("Worker init");
         let (mut input_resampler, n_in) = if input_sr != df.sr {
-            let r = FftFixedOut::<f32>::new(input_sr, df.sr, df.hop_size, 1, 1)
+            let r = Fft::<f32>::new(input_sr, df.sr, df.hop_size, 1, FixedSync::Output)
                 .expect("Failed to init input resampler");
             let n_in = r.input_frames_max();
-            let buf = r.input_buffer_allocate(true);
+            let buf = vec![0.; n_in];
             (Some((r, buf)), n_in)
         } else {
             (None, df.hop_size)
         };
         let (mut output_resampler, n_out) = if output_sr != df.sr {
-            let r = FftFixedIn::<f32>::new(df.sr, output_sr, df.hop_size, 1, 1)
+            let r = Fft::<f32>::new(df.sr, output_sr, df.hop_size, 1, FixedSync::Input)
                 .expect("Failed to init output resampler");
             let n_out = r.output_frames_max();
-            let buf = r.output_buffer_allocate(true);
-            // let buf = vec![0.; n_out];
+            let buf = vec![0.; n_out];
             (Some((r, buf)), n_out)
         } else {
             (None, df.hop_size)
         };
         while !should_stop.load(Ordering::Relaxed) {
-            if rb_in.len() < n_in {
+            if rb_in.occupied_len() < n_in {
                 // Sleep for half a hop size
                 sleep(Duration::from_secs_f32(
                     df.hop_size as f32 / df.sr as f32 / 2.,
@@ -365,11 +377,14 @@ fn get_worker_fn(
                 continue;
             }
             if let Some((ref mut r, ref mut buf)) = input_resampler.as_mut() {
-                let n = rb_in.pop_slice(&mut buf[0]);
+                let n = rb_in.pop_slice(buf);
                 debug_assert_eq!(n, n_in);
                 debug_assert_eq!(n, r.input_frames_next());
-                r.process_into_buffer(buf, &mut [inframe.as_slice_mut().unwrap()], None)
-                    .unwrap();
+                let buf_in = InterleavedSlice::new(&buf[..], 1, n).unwrap();
+                let mut buf_out =
+                    InterleavedSlice::new_mut(inframe.as_slice_mut().unwrap(), 1, df.hop_size)
+                        .unwrap();
+                r.process_into_buffer(&buf_in, &mut buf_out, None).unwrap();
             } else {
                 let n = rb_in.pop_slice(inframe.as_slice_mut().unwrap());
                 debug_assert_eq!(n, n_in);
@@ -379,9 +394,12 @@ fn get_worker_fn(
                 .expect("Failed to run DeepFilterNet");
             let mut n = 0;
             if let Some((ref mut r, ref mut buf)) = output_resampler.as_mut() {
-                r.process_into_buffer(&[outframe.as_slice().unwrap()], buf, None).unwrap();
+                let buf_in =
+                    InterleavedSlice::new(outframe.as_slice().unwrap(), 1, df.hop_size).unwrap();
+                let mut buf_out = InterleavedSlice::new_mut(&mut buf[..], 1, n_out).unwrap();
+                r.process_into_buffer(&buf_in, &mut buf_out, None).unwrap();
                 while n < n_out {
-                    n += rb_out.push_slice(&buf[0][n..]);
+                    n += rb_out.push_slice(&buf[n..]);
                 }
             } else {
                 let buf = outframe.as_slice().unwrap();
@@ -390,7 +408,6 @@ fn get_worker_fn(
                 }
             }
             debug_assert_eq!(n, n_out);
-            rb_out.sync();
             if let Some(ref mut s_lsnr) = s_lsnr.as_mut() {
                 s_lsnr.send(lsnr).expect("Failed to send to LSNR rb");
             }
@@ -426,9 +443,9 @@ pub fn log_format(buf: &mut env_logger::fmt::Formatter, record: &log::Record) ->
 
     writeln!(
         buf,
-        "{} | {} | {} {}",
+        "{} | {level_style}{}{level_style:#} | {} {}",
         ts,
-        level_style.value(record.level()),
+        record.level(),
         module,
         record.args()
     )
@@ -464,8 +481,6 @@ impl DeepFilterCapture {
         let out_rb = HeapRb::<f32>::new(frame_size * 100);
         let (in_prod, in_cons) = in_rb.split();
         let (out_prod, out_cons) = out_rb.split();
-        let in_prod = in_prod.into_postponed();
-        let out_prod = out_prod.into_postponed();
 
         let mut source = AudioSource::new(sr as u32, None)?;
         let mut sink = AudioSink::new(sr as u32, None)?;
@@ -538,10 +553,8 @@ pub fn main() -> Result<()> {
 
     let (lsnr_prod, mut lsnr_cons) = unbounded();
     let mut model_path = env::var("DF_MODEL").ok().map(PathBuf::from);
-    unsafe {
-        if model_path.is_none() && MODEL_PATH.is_some() {
-            model_path = MODEL_PATH.clone()
-        }
+    if model_path.is_none() {
+        model_path = MODEL_PATH.lock().unwrap().clone();
     }
     if let Some(p) = model_path.as_ref() {
         log::info!("Running with model '{:?}'", p);
